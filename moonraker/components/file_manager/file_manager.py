@@ -828,7 +828,10 @@ class FileManager:
         flist: Dict[str, Any] = {'dirs': [], 'files': []}
         for fname in os.listdir(path):
             full_path = os.path.join(path, fname)
-            if fname == ".shell" or fname == ".mod" or fname == ".zmod" or fname == "lost+found" or fname == "logFiles" or fname == "uploadThumbnail" or fname == "thumbnails" or fname == "camera" or fname == "3mf" or fname == "base":
+            if fname in (
+                ".shell", ".mod", ".zmod", "lost+found", "logFiles",
+                "uploadThumbnail", "thumbnails", "camera", "3mf", "base"
+            ):
                 continue
             if not os.path.exists(full_path):
                 continue
@@ -870,7 +873,11 @@ class FileManager:
             if raise_error:
                 raise
             return {"modified": 0, "size": 0, "permissions": ""}
-        if ".git" in real_path.parts or ".shell" in real_path.parts or ".mod" in real_path.parts or ".zmod" in real_path.parts or "lost+found" in real_path.parts:
+        if (
+            ".git" in real_path.parts or ".shell" in real_path.parts
+            or ".mod" in real_path.parts or ".zmod" in real_path.parts
+            or "lost+found" in real_path.parts
+        ):
             permissions = ""
         else:
             permissions = "rw"
@@ -1013,7 +1020,9 @@ class FileManager:
             if can_start:
                 kapis: APIComp = self.server.lookup_component('klippy_apis')
                 try:
-                    await kapis.start_print(upload_info['filename'], user=user, plateindex=plateindex)
+                    await kapis.start_print(
+                        upload_info['filename'], user=user, plateindex=plateindex
+                    )
                 except self.server.error:
                     # Attempt to start print failed
                     pass
@@ -1648,12 +1657,16 @@ class InotifyNode:
                 if fname in fm.ignore_dirs:
                     continue
                 # Наблюдаем за темами по путям, используемым веб-интерфейсами.
-                if (self.get_root() == "config"
-                        and fname in (".theme", ".fluidd-theme")
-                        and dir_path == os.path.join(fm.get_directory("config"), "mod_data")):
+                if (
+                    self.get_root() == "config"
+                    and fname in (".theme", ".fluidd-theme")
+                    and dir_path == os.path.join(fm.get_directory("config"), "mod_data")
+                ):
                     theme_link = os.path.join(fm.get_directory("config"), fname)
-                    if (os.path.islink(theme_link)
-                            and os.path.realpath(theme_link) == os.path.realpath(item_path)):
+                    if (
+                        os.path.islink(theme_link)
+                        and os.path.realpath(theme_link) == os.path.realpath(item_path)
+                    ):
                         continue
                 if fm.check_reserved_path(item_path, True, False):
                     continue
@@ -2178,8 +2191,10 @@ class InotifyObserver(BaseFileSystemObserver):
                 # Moved from a currently watched directory
                 prev_parent, child_name, hdl = moved_evt
                 hdl.cancel()
-                if (evt.name in self.file_manager.ignore_dirs
-                    or self.file_manager.check_reserved_path(full_path, True, False)):
+                if (
+                    evt.name in self.file_manager.ignore_dirs
+                    or self.file_manager.check_reserved_path(full_path, True, False)
+                ):
                     # Previous node was renamed/moved to a reserved path.  To API
                     # consumers this will appear as deleted
                     logging.debug(
@@ -2192,8 +2207,10 @@ class InotifyObserver(BaseFileSystemObserver):
             else:
                 # Moved from an unwatched directory, for our purposes this is the same
                 # as creating a directory
-                if (evt.name in self.file_manager.ignore_dirs
-                    or self.file_manager.check_reserved_path(full_path, True, False)):
+                if (
+                    evt.name in self.file_manager.ignore_dirs
+                    or self.file_manager.check_reserved_path(full_path, True, False)
+                ):
                     logging.debug(
                         f"Inotify - ignoring moved folder to reserved path: {full_path}"
                     )
