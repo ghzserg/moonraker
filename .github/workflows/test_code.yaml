@@ -31,4 +31,4 @@ jobs:
       - name: Test file scans
         env:
           MOONRAKER_ENABLE_UVLOOP: "n"
-        run: python -m unittest discover -s tests -p test_file_list_worker.py -v
+        run: PYTHONPATH=. python tests/test_file_list_worker.py -v
