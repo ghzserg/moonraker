@@ -510,7 +510,9 @@ class FileManager:
                 raise self.server.error(f"File {gcpath} is not a valid gcode file")
             plate_index: Optional[int] = None
             if gcpath.suffix.lower() == ".3mf":
-                old_md = self.gcode_metadata.get(requested_file, {}) or {}
+                old_md: Dict[str, Any] = (
+                    self.gcode_metadata.get(requested_file, {}) or {}
+                )
                 plate_index = old_md.get('plate_index')
             # remove metadata and force a rescan
             ret = self.gcode_metadata.remove_file_metadata(requested_file)
@@ -1003,7 +1005,9 @@ class FileManager:
             user: Optional[UserInfo] = upload_info.get("user")
             plateindex = upload_info.get('plateindex', None)
             if upload_info['filename'].lower().endswith('.3mf'):
-                md = self.gcode_metadata.get(upload_info['filename'], {}) or {}
+                md: Dict[str, Any] = (
+                    self.gcode_metadata.get(upload_info['filename'], {}) or {}
+                )
                 if md.get('plate_index') is not None:
                     plateindex = md['plate_index']
             if can_start:

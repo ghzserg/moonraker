@@ -18,7 +18,8 @@ from zipfile import ZipFile
 from typing import (
     TYPE_CHECKING,
     Dict,
-    Any
+    Any,
+    Union
 )
 if TYPE_CHECKING:
     from confighelper import ConfigHelper
@@ -105,9 +106,9 @@ class Timelapse:
         }
 
         # Get Config from Database and overwrite defaults
-        dbconfig: Dict[str, Any] = self.database.get_item("timelapse",
-                                                          "config",
-                                                          self.config)
+        dbconfig: Union[Dict[str, Any], asyncio.Future] = self.database.get_item(
+            "timelapse", "config", self.config
+        )
         if isinstance(dbconfig, asyncio.Future):
             self.config.update(dbconfig.result())
         else:

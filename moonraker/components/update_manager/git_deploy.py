@@ -117,7 +117,7 @@ class GitDeploy(AppDeploy):
                                 plugin_enabled = True
                                 break
                 except OSError as e:
-                    self.log_warning(f"Cannot read {cfg_path}: {e}")
+                    logging.warning("%sCannot read %s: %s", self.prefix, cfg_path, e)
 
             update_script_path = self.path.joinpath("update.sh")
             if plugin_enabled and update_script_path.is_file():

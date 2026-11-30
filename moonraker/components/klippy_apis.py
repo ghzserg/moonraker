@@ -276,12 +276,14 @@ class KlippyAPI(APITransport):
         self, web_request: WebRequest
     ):
         result = await self.get_object_list(default=None)
+        if result is None:
+            return {"objects": result}
         found = False
         with open('/etc/os-release') as file:
-          for line in file:
-            if re.search('VERSION_CODENAME="Adventurer5MPro ', line):
-              found = True
-              break
+            for line in file:
+                if re.search('VERSION_CODENAME="Adventurer5MPro ', line):
+                    found = True
+                    break
         if 'output_pin level_h1' in result:
             result.remove('output_pin level_h1')
         if 'output_pin level_h2' in result:
