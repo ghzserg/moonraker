@@ -17,7 +17,7 @@ import time
 import math
 import shlex
 import contextlib
-from copy import deepcopy
+from copy import copy, deepcopy
 from inotify_simple import INotify
 from inotify_simple import flags as iFlags
 from ...utils import source_info
@@ -70,6 +70,14 @@ class FileManager:
         self.reserved_paths: Dict[str, Tuple[pathlib.Path, bool]] = {}
         self.full_access_roots: Set[str] = set()
         self.file_paths: Dict[str, str] = {}
+        self.file_list_lock = asyncio.Lock()
+        self.file_scan_waiters = 0
+        self.ignore_dirs = set(config.getlist("ignore_dirs", [
+            ".git", ".mod", ".zmod", ".shell", "printer_data", "log",
+            "plugins", "mod", "mod_data", "base", "tmp", ".thumbs",
+            "uploadThumbnail", "thumbnails", "camera", "logFiles",
+            "lost+found", "__pycache__"
+        ], separator=","))
         app_args = self.server.get_app_args()
         self.datapath = pathlib.Path(app_args["data_path"])
         srcdir = str(source_info.source_path())
@@ -417,8 +425,57 @@ class FileManager:
                                        web_request: WebRequest
                                        ) -> List[Dict[str, Any]]:
         root = web_request.get_str('root', "gcodes")
-        flist = self.get_file_list(root, list_format=True)
+        flist = await self._run_file_scan(web_request, "get_file_list", root, True)
         return cast(List[Dict[str, Any]], flist)
+
+    async def _run_file_scan(
+        self, web_request: WebRequest, method: str, *args: Any
+    ) -> Any:
+        if web_request.is_client_closed():
+            raise self.server.error("Client disconnected", 499)
+        # Один активный обход и не более восьми ожидающих запросов.
+        # Не создаём снимки и задачи executor до получения блокировки.
+        if self.file_scan_waiters >= 8:
+            raise self.server.error("File scan queue is full", 503)
+        self.file_scan_waiters += 1
+        try:
+            await self.file_list_lock.acquire()
+        finally:
+            self.file_scan_waiters -= 1
+        try:
+            if web_request.is_client_closed():
+                raise self.server.error("Client disconnected", 499)
+            # A scan must not starve Klippy's socket reader.  Snapshot the
+            # mutable path/permission tables before leaving the event loop.
+            scanner = copy(self)
+            scanner.file_paths = dict(self.file_paths)
+            scanner.reserved_paths = dict(self.reserved_paths)
+            scanner.full_access_roots = set(self.full_access_roots)
+            scanner.ignore_dirs = set(self.ignore_dirs)
+            if method == "_scan_directory" and args[1]:
+                # Metadata inserts replace owned values; get() deep-copies them.
+                # Keep a stable key/value view without copying all payloads here.
+                scanner.gcode_metadata = copy(self.gcode_metadata)
+                scanner.gcode_metadata.metadata = dict(self.gcode_metadata.metadata)
+            future = asyncio.ensure_future(
+                self.event_loop.run_in_thread(getattr(scanner, method), *args)
+            )
+        except BaseException:
+            self.file_list_lock.release()
+            raise
+        # Cancelling a disconnected request cannot stop a running thread.
+        # Release only when that worker actually exits, including on error.
+        def scan_done(fut: asyncio.Future) -> None:
+            self.file_list_lock.release()
+            # Получаем исключение даже после отключения клиента.
+            if not fut.cancelled():
+                fut.exception()
+
+        future.add_done_callback(scan_done)
+        result = await asyncio.shield(future)
+        if web_request.is_client_closed():
+            raise self.server.error("Client disconnected", 499)
+        return result
 
     async def _handle_metadata_request(self,
                                        web_request: WebRequest
@@ -453,7 +510,9 @@ class FileManager:
                 raise self.server.error(f"File {gcpath} is not a valid gcode file")
             plate_index: Optional[int] = None
             if gcpath.suffix.lower() == ".3mf":
-                old_md = self.gcode_metadata.get(requested_file, {}) or {}
+                old_md: Dict[str, Any] = (
+                    self.gcode_metadata.get(requested_file, {}) or {}
+                )
                 plate_index = old_md.get('plate_index')
             # remove metadata and force a rescan
             ret = self.gcode_metadata.remove_file_metadata(requested_file)
@@ -508,13 +567,13 @@ class FileManager:
                                         web_request: WebRequest
                                         ) -> Dict[str, Any]:
         directory = web_request.get_str('path', "gcodes")
-        root, dir_path = self._convert_request_path(directory)
         req_type = web_request.get_request_type()
         if req_type == RequestType.GET:
             is_extended = web_request.get_boolean('extended', False)
-            # Get list of files and subdirectories for this target
-            dir_info = self._list_directory(dir_path, root, is_extended)
-            return dir_info
+            return await self._run_file_scan(
+                web_request, "_scan_directory", directory, is_extended
+            )
+        root, dir_path = self._convert_request_path(directory)
         async with self.sync_lock:
             self.check_reserved_path(dir_path, True)
             action = "create_dir"
@@ -753,6 +812,10 @@ class FileManager:
                             continue
         shutil.move(str(temp_dest), str(destination))
 
+    def _scan_directory(self, directory: str, is_extended: bool) -> Dict[str, Any]:
+        root, path = self._convert_request_path(directory)
+        return self._list_directory(path, root, is_extended)
+
     def _list_directory(self,
                         path: str,
                         root: str,
@@ -765,7 +828,10 @@ class FileManager:
         flist: Dict[str, Any] = {'dirs': [], 'files': []}
         for fname in os.listdir(path):
             full_path = os.path.join(path, fname)
-            if fname == ".shell" or fname == ".mod" or fname == ".zmod" or fname == "lost+found" or fname == "logFiles" or fname == "uploadThumbnail" or fname == "thumbnails" or fname == "camera" or fname == "3mf" or fname == "base":
+            if fname in (
+                ".shell", ".mod", ".zmod", "lost+found", "logFiles",
+                "uploadThumbnail", "thumbnails", "camera", "3mf", "base"
+            ):
                 continue
             if not os.path.exists(full_path):
                 continue
@@ -807,7 +873,11 @@ class FileManager:
             if raise_error:
                 raise
             return {"modified": 0, "size": 0, "permissions": ""}
-        if ".git" in real_path.parts or ".shell" in real_path.parts or ".mod" in real_path.parts or ".zmod" in real_path.parts or "lost+found" in real_path.parts:
+        if (
+            ".git" in real_path.parts or ".shell" in real_path.parts
+            or ".mod" in real_path.parts or ".zmod" in real_path.parts
+            or "lost+found" in real_path.parts
+        ):
             permissions = ""
         else:
             permissions = "rw"
@@ -942,13 +1012,17 @@ class FileManager:
             user: Optional[UserInfo] = upload_info.get("user")
             plateindex = upload_info.get('plateindex', None)
             if upload_info['filename'].lower().endswith('.3mf'):
-                md = self.gcode_metadata.get(upload_info['filename'], {}) or {}
+                md: Dict[str, Any] = (
+                    self.gcode_metadata.get(upload_info['filename'], {}) or {}
+                )
                 if md.get('plate_index') is not None:
                     plateindex = md['plate_index']
             if can_start:
                 kapis: APIComp = self.server.lookup_component('klippy_apis')
                 try:
-                    await kapis.start_print(upload_info['filename'], user=user, plateindex=plateindex)
+                    await kapis.start_print(
+                        upload_info['filename'], user=user, plateindex=plateindex
+                    )
                 except self.server.error:
                     # Attempt to start print failed
                     pass
@@ -1028,10 +1102,9 @@ class FileManager:
             scan_dirs: List[str] = []
             # Filter out directories that have already been visited. This
             # prevents infinite recursion "followlinks" is set to True
-            for ignore_dir in ['.git', '.mod', '.zmod', '.shell', 'printer_data', 'log', 'plugins', 'mod', 'mod_data', 'base']:
-                if ignore_dir in dir_names:
-                    dir_names.remove(ignore_dir)
             for dname in dir_names:
+                if dname in self.ignore_dirs:
+                    continue
                 full_path = os.path.join(dir_path, dname)
                 if not os.path.exists(full_path):
                     continue
@@ -1581,6 +1654,20 @@ class InotifyNode:
             item_path = os.path.join(dir_path, fname)
             if os.path.isdir(item_path):
                 fm = self.iobsvr.file_manager
+                if fname in fm.ignore_dirs:
+                    continue
+                # Наблюдаем за темами по путям, используемым веб-интерфейсами.
+                if (
+                    self.get_root() == "config"
+                    and fname in (".theme", ".fluidd-theme")
+                    and dir_path == os.path.join(fm.get_directory("config"), "mod_data")
+                ):
+                    theme_link = os.path.join(fm.get_directory("config"), fname)
+                    if (
+                        os.path.islink(theme_link)
+                        and os.path.realpath(theme_link) == os.path.realpath(item_path)
+                    ):
+                        continue
                 if fm.check_reserved_path(item_path, True, False):
                     continue
                 new_child = self.create_child_node(fname, False)
@@ -1976,6 +2063,12 @@ class InotifyObserver(BaseFileSystemObserver):
             root = node.get_root()
             cur_node = self.watched_nodes[watch]
             existing_root = cur_node.get_root()
+            # Самостоятельные корни Z-Mod уже наблюдаются по правильному пути.
+            if (isinstance(cur_node, InotifyRootNode)
+                    and not isinstance(node, InotifyRootNode)
+                    and (root, existing_root) in (("config", "gcodes"),
+                                                  ("gcodes", "timelapse"))):
+                raise self.server.error("Watch already exists")
             msg = (
                 f"Inotify watch already exists for path '{dir_path}' in "
                 f"root '{existing_root}', cannot add watch to requested root "
@@ -2067,7 +2160,8 @@ class InotifyObserver(BaseFileSystemObserver):
         full_path = os.path.join(node_path, evt.name)
         if evt.mask & iFlags.CREATE:
             logging.debug(f"Inotify directory create: {root}, {node_path}, {evt.name}")
-            if self.file_manager.check_reserved_path(full_path, True, False):
+            if (evt.name in self.file_manager.ignore_dirs
+                    or self.file_manager.check_reserved_path(full_path, True, False)):
                 logging.debug(
                     f"Inotify - ignoring create watch at reserved path: {full_path}"
                 )
@@ -2075,6 +2169,8 @@ class InotifyObserver(BaseFileSystemObserver):
                 self.sync_lock.add_pending_path("create_dir", full_path)
                 node.create_child_node(evt.name)
         elif evt.mask & iFlags.DELETE:
+            if evt.name in self.file_manager.ignore_dirs:
+                return
             logging.debug(f"Inotify directory delete: {root}, {node_path}, {evt.name}")
             node.schedule_child_delete(evt.name, True)
         elif evt.mask & iFlags.MOVED_FROM:
@@ -2095,7 +2191,10 @@ class InotifyObserver(BaseFileSystemObserver):
                 # Moved from a currently watched directory
                 prev_parent, child_name, hdl = moved_evt
                 hdl.cancel()
-                if self.file_manager.check_reserved_path(full_path, True, False):
+                if (
+                    evt.name in self.file_manager.ignore_dirs
+                    or self.file_manager.check_reserved_path(full_path, True, False)
+                ):
                     # Previous node was renamed/moved to a reserved path.  To API
                     # consumers this will appear as deleted
                     logging.debug(
@@ -2108,7 +2207,10 @@ class InotifyObserver(BaseFileSystemObserver):
             else:
                 # Moved from an unwatched directory, for our purposes this is the same
                 # as creating a directory
-                if self.file_manager.check_reserved_path(full_path, True, False):
+                if (
+                    evt.name in self.file_manager.ignore_dirs
+                    or self.file_manager.check_reserved_path(full_path, True, False)
+                ):
                     logging.debug(
                         f"Inotify - ignoring moved folder to reserved path: {full_path}"
                     )

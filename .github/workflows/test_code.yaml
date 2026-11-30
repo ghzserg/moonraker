@@ -18,3 +18,17 @@ jobs:
           mypy-version: "==1.5.1"
           extra-flake8-options: "--ignore=E226,E301,E302,E303,W503,W504 --max-line-length=88 --max-doc-length=88"
           extra-mypy-options: "--ignore-missing-imports --follow-imports=silent"
+  test-file-scans:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: |
+          python -m pip install 'tornado>=6.2.0,<=6.5.8' 'inotify-simple==2.0.1' 'streaming-form-data>=1.11.0,<=2.1.0' 'importlib-metadata>=6.7.0,<=9.0.0'
+      - name: Test file scans
+        env:
+          MOONRAKER_ENABLE_UVLOOP: "n"
+        run: PYTHONPATH=. python tests/test_file_list_worker.py -v
