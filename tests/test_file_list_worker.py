@@ -539,5 +539,98 @@ class FileListWorkerLoopShutdownTests(unittest.TestCase):
                     timer.join()
 
 
+
+class InotifyScanTests(unittest.TestCase):
+    def test_visited_inode_skips_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            node = mock.Mock()
+            node.get_path.return_value = tmp
+            st = pathlib.Path(tmp).stat()
+            visited = {(st.st_dev, st.st_ino)}
+            with mock.patch.object(fm.os, "listdir") as listdir:
+                self.assertEqual(fm.InotifyNode.scan_node(node, visited), [])
+                listdir.assert_not_called()
+
+    def test_independent_scans_do_not_share_visited_inodes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "child").mkdir()
+            node = mock.Mock()
+            node.get_path.return_value = tmp
+            node.get_root.return_value = "gcodes"
+            manager = node.iobsvr.file_manager
+            manager.ignore_dirs = set()
+            manager.check_reserved_path.return_value = False
+            child = node.create_child_node.return_value
+            child.scan_node.return_value = []
+            fm.InotifyNode.scan_node(node)
+            fm.InotifyNode.scan_node(node)
+            first, second = [call.args[0] for call in child.scan_node.call_args_list]
+            self.assertIsNot(first, second)
+            st = root.stat()
+            self.assertEqual(first, {(st.st_dev, st.st_ino)})
+            self.assertEqual(first, second)
+
+
+class FileScanRaceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        (self.root / "keep.gcode").write_text(";")
+        self.manager = fm.FileManager.__new__(fm.FileManager)
+        self.manager.file_paths = {"gcodes": str(self.root)}
+        self.manager.full_access_roots = {"gcodes"}
+        self.manager.reserved_paths = {}
+        self.manager.ignore_dirs = set()
+        self.manager.server = mock.Mock()
+
+    def test_disappearing_subdirectory(self):
+        missing = self.root / "gone"
+        walk = [(str(self.root), ["gone"], ["keep.gcode"])]
+        exists = fm.os.path.exists
+        with mock.patch.object(fm.os, "walk", return_value=walk):
+            with mock.patch.object(fm.os.path, "exists",
+                                   side_effect=lambda p: str(p) == str(missing) or exists(p)):
+                result = self.manager.get_file_list("gcodes")
+        self.assertEqual(set(result), {"keep.gcode"})
+
+    def test_disappearing_file(self):
+        missing = self.root / "gone.gcode"
+        missing.write_text(";")
+        original = self.manager.get_path_info
+
+        def path_info(path, root):
+            if pathlib.Path(path) == missing:
+                raise FileNotFoundError(str(path))
+            return original(path, root)
+
+        with mock.patch.object(self.manager, "get_path_info", side_effect=path_info):
+            result = self.manager.get_file_list("gcodes")
+            self.assertEqual(set(result), {"keep.gcode"})
+            result = self.manager._list_directory(str(self.root), "gcodes")
+            self.assertEqual([f["filename"] for f in result["files"]], ["keep.gcode"])
+
+    def test_metadata_scan_skips_disappearing_subdirectory(self):
+        observer = mock.Mock()
+        missing = self.root / "gone"
+        walk = [(str(self.root), ["gone"], [])]
+        exists = pathlib.Path.exists
+        with mock.patch.object(fm.os, "walk", return_value=walk):
+            with mock.patch.object(pathlib.Path, "exists",
+                                   lambda p: p == missing or exists(p)):
+                result = fm.BaseFileSystemObserver._scan_directory_metadata(
+                    observer, self.root)
+        self.assertIsNone(result)
+        observer.parse_gcode_metadata.assert_not_called()
+
+    def test_permission_error_is_not_hidden(self):
+        missing = self.root / "gone.gcode"
+        missing.write_text(";")
+        with mock.patch.object(self.manager, "get_path_info",
+                               side_effect=PermissionError("denied")):
+            with self.assertRaises(PermissionError):
+                self.manager.get_file_list("gcodes")
+
 if __name__ == "__main__":
     unittest.main()
