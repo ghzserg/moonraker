@@ -32,3 +32,7 @@ jobs:
         env:
           MOONRAKER_ENABLE_UVLOOP: "n"
         run: PYTHONPATH=. python tests/test_file_list_worker.py -v
+      - name: Test Klipper object list
+        env:
+          MOONRAKER_ENABLE_UVLOOP: "n"
+        run: PYTHONPATH=. python tests/test_klippy_object_list.py -v
