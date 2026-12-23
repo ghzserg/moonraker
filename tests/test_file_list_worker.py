@@ -285,10 +285,11 @@ class FileListWorkerTests(unittest.IsolatedAsyncioTestCase):
         endpoint = "/server/files/list"
         api = APIDefinition(endpoint, endpoint, [], RequestType.GET,
                             TransportType.HTTP, callback, False)
-        server = types.SimpleNamespace(lookup_component=lambda *args: None,
+        auth = types.SimpleNamespace(authenticate_request=mock.AsyncMock(return_value=None))
+        server = types.SimpleNamespace(lookup_component=lambda *args: auth,
                                        is_verbose_enabled=lambda: False)
         app = web.Application([(endpoint, Handler, {"api_definition": api})],
-                              server=server)
+                              server=server, use_xheaders=False)
         sockets = netutil.bind_sockets(0, "127.0.0.1")
         http = httpserver.HTTPServer(app)
         http.add_sockets(sockets)
